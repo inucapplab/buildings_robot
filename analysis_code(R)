@@ -1,0 +1,222 @@
+###############################################################################
+# Social acceptance of indoor delivery robots in office buildings
+# Scoring and analysis code for the manuscript (N = 62)
+#
+# Input : survey export (.xlsx, sheet "Form Responses 1")
+# Output: console tables corresponding to Tables 2-6 and the robustness checks
+#
+# Required packages: readxl, dplyr, psych, lavaan, sandwich (optional)
+#   install.packages(c("readxl", "dplyr", "psych", "lavaan"))
+###############################################################################
+
+library(readxl)
+library(dplyr)
+library(psych)
+library(lavaan)
+
+set.seed(2026)
+
+# ---- 0. Settings ------------------------------------------------------------
+data_file <- "v1_Responses.xlsx"   # <- change to the path of your Excel file
+n_boot    <- 5000
+
+stars <- function(p) ifelse(p < .01, "***", ifelse(p < .05, "**", ifelse(p < .1, "*", "")))
+
+# ---- 1. Read and rename -----------------------------------------------------
+raw <- read_excel(data_file, sheet = "Form Responses 1")
+
+# Columns are addressed by position, so the Korean headers do not matter.
+# The formula columns (양보, 간격, ...) in the sheet are ignored and recomputed.
+dat <- tibble(
+  gender  = raw[[2]],  age = raw[[3]],  job = raw[[4]],  use = raw[[5]],
+  yield1  = raw[[6]],  yield2 = raw[[7]],
+  clear1  = raw[[9]],  clear2 = raw[[10]],
+  stairs1 = raw[[12]], stairs2 = raw[[13]],
+  gate1   = raw[[15]], gate2 = raw[[16]],
+  obst1   = raw[[18]], obst2 = raw[[19]],
+  Q10 = raw[[21]], Q11 = raw[[22]], Q12 = raw[[23]], Q13 = raw[[24]], Q14 = raw[[25]],
+  Q15 = raw[[26]], Q16 = raw[[27]], Q17 = raw[[28]], Q18 = raw[[29]],
+  accept = raw[[30]]
+) %>%
+  mutate(across(yield1:accept, as.numeric))
+
+stopifnot(nrow(dat) == 62, !anyNA(dat))          # all 62 responses complete
+
+# ---- 2. Scoring -------------------------------------------------------------
+# All items are positively worded; no reverse scoring.
+scen <- c("yield", "clear", "stairs", "gate", "obst")
+for (s in scen) dat[[paste0("d_", s)]] <- dat[[paste0(s, "2")]] - dat[[paste0(s, "1")]]  # Condition 2 - 1
+
+# Clearance: Condition 2 is the LESS favorable condition -> align the sign so that
+# every difference = favorable minus less favorable condition.
+dat <- dat %>%
+  mutate(
+    da_clear = -d_clear,
+    PS_aligned   = rowMeans(across(c(d_yield, da_clear, d_stairs, d_gate, d_obst))),
+    PS_unaligned = rowMeans(across(c(d_yield, d_clear,  d_stairs, d_gate, d_obst))),
+    # level of ratings under the favorable condition (Condition 2, except clearance = Condition 1)
+    PS_level = rowMeans(cbind(yield2, clear1, stairs2, gate2, obst2)),
+    SP = rowMeans(across(Q10:Q14)),   # socio-psychological
+    TE = rowMeans(across(Q15:Q18)),   # technical
+    student = as.integer(job == "학생")
+  )
+
+# ---- 3. Table 2: respondent characteristics ---------------------------------
+tab2 <- function(x) { t <- table(x); data.frame(n = as.vector(t), pct = round(100 * as.vector(t) / sum(t), 1), row.names = names(t)) }
+cat("\n==== Table 2. Respondent characteristics (N = 62) ====\n")
+for (v in c("gender", "age", "job", "use")) { cat("\n", v, "\n"); print(tab2(dat[[v]])) }
+
+# ---- 4. Table 3: paired comparisons of scenarios ----------------------------
+tab3 <- do.call(rbind, lapply(scen, function(s) {
+  a <- dat[[paste0(s, "1")]]; b <- dat[[paste0(s, "2")]]; d <- b - a
+  tt <- t.test(b, a, paired = TRUE)
+  data.frame(scenario = s,
+             M1 = mean(a), SD1 = sd(a), M2 = mean(b), SD2 = sd(b),
+             Mdiff = mean(d), SDdiff = sd(d),
+             t = unname(tt$statistic), df = unname(tt$parameter), p = tt$p.value,
+             dz = mean(d) / sd(d),
+             p_wilcoxon = suppressWarnings(wilcox.test(b, a, paired = TRUE, exact = FALSE)$p.value))
+}))
+tab3$p_holm <- p.adjust(tab3$p, method = "holm")
+cat("\n==== Table 3. Paired comparison of scenario ratings ====\n")
+print(tab3, digits = 3, row.names = FALSE)
+
+# ---- 5. Measurement: factor structure and reliability -----------------------
+sp_items <- dat[, paste0("Q", 10:14)]
+te_items <- dat[, paste0("Q", 15:18)]
+
+measure <- function(items, label) {
+  cat("\n----", label, "----\n")
+  cat("KMO (MSA overall):", round(KMO(items)$MSA, 2), "\n")
+  bt <- cortest.bartlett(cor(items), n = nrow(items))
+  cat("Bartlett chi2(", bt$df, ") = ", round(bt$chisq, 1), ", p = ", signif(bt$p.value, 3), "\n", sep = "")
+  f <- fa(items, nfactors = 1, fm = "pa", rotate = "none")
+  cat("One-factor principal-axis loadings:\n"); print(round(f$loadings[, 1], 2))
+  cat("Variance explained:", round(f$Vaccounted[1, 1] * 100, 1), "%\n")
+  cat("Cronbach alpha:", round(psych::alpha(items, check.keys = FALSE)$total$raw_alpha, 2), "\n")
+  cat("McDonald omega (total, 1 factor):",
+      round(suppressWarnings(psych::omega(items, nfactors = 1, plot = FALSE))$omega.tot, 2), "\n")
+}
+cat("\n==== Measurement properties ====\n")
+measure(sp_items, "Socio-psychological (Q10-Q14)")
+measure(te_items, "Technical (Q15-Q18)")
+cat("\nAlpha, physical-spatial (aligned differences):",
+    round(psych::alpha(dat[, c("d_yield", "da_clear", "d_stairs", "d_gate", "d_obst")])$total$raw_alpha, 2), "\n")
+cat("Alpha, physical-spatial (unaligned differences):",
+    round(psych::alpha(dat[, c("d_yield", "d_clear", "d_stairs", "d_gate", "d_obst")], check.keys = FALSE)$total$raw_alpha, 2), "\n")
+
+cat("\nTwo-factor EFA of the nine items (oblimin):\n")
+print(fa(dat[, paste0("Q", 10:18)], nfactors = 2, fm = "pa", rotate = "oblimin")$loadings, cutoff = 0)
+
+# ---- 6. Table 4: descriptives and correlations with acceptance --------------
+cor_row <- function(x, label) {
+  ct <- cor.test(x, dat$accept)
+  data.frame(item = label, M = mean(x), SD = sd(x), r = unname(ct$estimate), p = ct$p.value)
+}
+labels <- c("SP composite", "Q10", "Q11", "Q12", "Q13", "Q14",
+            "TE composite", "Q15", "Q16", "Q17", "Q18", "PS (aligned)")
+vars <- list(dat$SP, dat$Q10, dat$Q11, dat$Q12, dat$Q13, dat$Q14,
+             dat$TE, dat$Q15, dat$Q16, dat$Q17, dat$Q18, dat$PS_aligned)
+tab4 <- do.call(rbind, Map(cor_row, vars, labels))
+tab4$sig <- stars(tab4$p)
+cat("\n==== Table 4. Descriptives and correlations with acceptance ====\n")
+print(tab4, digits = 3, row.names = FALSE)
+cat("Acceptance: M =", round(mean(dat$accept), 2), ", SD =", round(sd(dat$accept), 2), "\n")
+cat("\nCorrelations among composites:\n")
+print(round(cor(dat[, c("PS_aligned", "TE", "SP", "accept")]), 2))
+
+# ---- 7. Path model with standardized composites (Table 5) -------------------
+z <- function(x) as.numeric(scale(x))
+sc <- data.frame(P = z(dat$PS_aligned), T = z(dat$TE), S = z(dat$SP), A = z(dat$accept))
+
+coef_tab <- function(m) { s <- summary(m)$coefficients; data.frame(beta = s[, 1], se = s[, 2], p = s[, 4]) }
+
+m_S     <- lm(S ~ P + T,     data = sc)   # a1, a2
+m_total <- lm(A ~ P + T,     data = sc)   # c1, c2
+m_full  <- lm(A ~ P + T + S, data = sc)   # c1', c2', b
+cat("\n==== Table 5. Path model ====\n")
+cat("\nSocio-psychological ~ P + T (R2 =", round(summary(m_S)$r.squared, 2), ")\n");     print(round(coef_tab(m_S), 3))
+cat("\nAcceptance, total effects (R2 =", round(summary(m_total)$r.squared, 2), ")\n");   print(round(coef_tab(m_total), 3))
+cat("\nAcceptance, full model (R2 =", round(summary(m_full)$r.squared, 2), ")\n");       print(round(coef_tab(m_full), 3))
+
+# Percentile bootstrap of the indirect effects (5000 resamples)
+boot_ind <- replicate(n_boot, {
+  d <- sc[sample(nrow(sc), replace = TRUE), ]
+  a <- coef(lm(S ~ P + T, data = d)); b <- coef(lm(A ~ P + T + S, data = d))
+  c(a1b = unname(a["P"] * b["S"]), a2b = unname(a["T"] * b["S"]))
+})
+cat("\nIndirect effects (percentile bootstrap, B =", n_boot, ")\n")
+ind <- rbind(
+  a1b_physical  = c(est = unname(coef(m_S)["P"] * coef(m_full)["S"]), quantile(boot_ind["a1b", ], c(.025, .975))),
+  a2b_technical = c(est = unname(coef(m_S)["T"] * coef(m_full)["S"]), quantile(boot_ind["a2b", ], c(.025, .975)))
+)
+print(round(ind, 3))
+
+# ---- 8. Moderation (each interaction added separately) ----------------------
+# Interactions are the product of the standardized exogenous factor and the standardized moderator.
+sc$TxS <- sc$T * sc$S
+sc$PxS <- sc$P * sc$S
+m_modT <- lm(A ~ P + T + S + TxS, data = sc)
+m_modP <- lm(A ~ P + T + S + PxS, data = sc)
+cat("\n==== Moderation ====\n")
+cat("\nTechnical x socio-psychological\n"); print(round(coef_tab(m_modT), 3))
+cat("Delta R2 =", round(summary(m_modT)$r.squared - summary(m_full)$r.squared, 3), "\n")
+cat("\nPhysical-spatial x socio-psychological\n"); print(round(coef_tab(m_modP), 3))
+cat("Delta R2 =", round(summary(m_modP)$r.squared - summary(m_full)$r.squared, 3), "\n")
+
+simple_slopes <- function(m, x, int, moderator_sd = 1) {
+  b <- coef(m); V <- vcov(m); out <- NULL
+  for (k in c(-1, 0, 1)) {
+    w <- k * moderator_sd
+    est <- b[x] + b[int] * w
+    se  <- sqrt(V[x, x] + w^2 * V[int, int] + 2 * w * V[x, int])
+    tval <- est / se; p <- 2 * pt(-abs(tval), df = m$df.residual)
+    out <- rbind(out, data.frame(moderator = c("-1 SD", "mean", "+1 SD")[k + 2],
+                                 slope = unname(est), se = unname(se), p = unname(p)))
+  }
+  out
+}
+cat("\nSimple slopes of the technical factor\n");        print(round(simple_slopes(m_modT, "T", "TxS")[, -1], 3))
+cat("\nSimple slopes of the physical-spatial factor\n"); print(round(simple_slopes(m_modP, "P", "PxS")[, -1], 3))
+
+# ---- 9. Robustness checks ---------------------------------------------------
+cat("\n==== Robustness checks ====\n")
+
+# (a) Latent-variable SEM (maximum likelihood)
+dat$da_clear_ <- dat$da_clear
+sem_model <- '
+  PSf =~ d_yield + da_clear_ + d_stairs + d_gate + d_obst
+  SPf =~ Q10 + Q11 + Q12 + Q13 + Q14
+  TEf =~ Q15 + Q16 + Q17 + Q18
+  SPf    ~ PSf + TEf
+  accept ~ PSf + TEf + SPf
+'
+fit_sem <- sem(sem_model, data = as.data.frame(dat), estimator = "ML")
+cat("\n(a) Latent-variable model fit\n")
+print(round(fitMeasures(fit_sem, c("chisq", "df", "pvalue", "cfi", "tli", "rmsea")), 3))
+cat("Standardized structural paths\n")
+print(subset(standardizedSolution(fit_sem), op == "~")[, c("lhs", "rhs", "est.std", "se", "pvalue")], digits = 3)
+
+# (b) Unaligned physical-spatial composite + factor-score socio-psychological measure
+fa_sp <- fa(sp_items, nfactors = 1, fm = "pa", scores = "regression")
+sc_b <- data.frame(P = z(dat$PS_unaligned), T = z(dat$TE), S = z(as.numeric(fa_sp$scores)), A = z(dat$accept))
+cat("\n(b) Unaligned physical-spatial + factor-score SP\n")
+print(round(coef_tab(lm(A ~ P + T + S, data = sc_b)), 3))
+cat("Technical total effect:\n"); print(round(coef_tab(lm(A ~ P + T, data = sc_b)), 3))
+
+# (c) Controls: gender, age group, student status
+sc_c <- cbind(sc, female = as.integer(dat$gender == "여성"),
+              age30plus = as.integer(dat$age != "20대"), student = dat$student)
+cat("\n(c) Controls for gender, age group and student status\n")
+print(round(coef_tab(lm(A ~ P + T + S + female + age30plus + student, data = sc_c)), 3))
+# Student effect in SD units of acceptance (as in the text): see 'student' row of this model.
+
+# (d) Level of ratings under the favorable behaviors instead of difference scores
+sc_d <- data.frame(P = z(dat$PS_level), T = z(dat$TE), S = z(dat$SP), A = z(dat$accept))
+cat("\n(d) Physical-spatial measured as favorable-condition level\n")
+print(round(coef_tab(lm(A ~ P + T + S, data = sc_d)), 3))
+cat("Total effect of level (without mediator):\n")
+print(round(coef_tab(lm(A ~ P + T, data = sc_d)), 3))
+
+# ---- 10. Session information ------------------------------------------------
+cat("\n"); print(sessionInfo())
