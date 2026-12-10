@@ -17,7 +17,7 @@ library(lavaan)
 set.seed(2026)
 
 # ---- 0. Settings ------------------------------------------------------------
-data_file <- "v1_Responses.xlsx"   # <- change to the path of your Excel file
+data_file <- "/Users/kang/Documents/Master_Course/paper_robot/v1_Responses.xlsx"   # <- change to the path of your Excel file
 n_boot    <- 5000
 
 stars <- function(p) ifelse(p < .01, "***", ifelse(p < .05, "**", ifelse(p < .1, "*", "")))
@@ -30,13 +30,13 @@ raw <- read_excel(data_file, sheet = "Form Responses 1")
 dat <- tibble(
   gender  = raw[[2]],  age = raw[[3]],  job = raw[[4]],  use = raw[[5]],
   yield1  = raw[[6]],  yield2 = raw[[7]],
-  clear1  = raw[[9]],  clear2 = raw[[10]],
-  stairs1 = raw[[12]], stairs2 = raw[[13]],
-  gate1   = raw[[15]], gate2 = raw[[16]],
-  obst1   = raw[[18]], obst2 = raw[[19]],
-  Q10 = raw[[21]], Q11 = raw[[22]], Q12 = raw[[23]], Q13 = raw[[24]], Q14 = raw[[25]],
-  Q15 = raw[[26]], Q16 = raw[[27]], Q17 = raw[[28]], Q18 = raw[[29]],
-  accept = raw[[30]]
+  clear1  = raw[[8]],  clear2 = raw[[9]],
+  stairs1 = raw[[10]], stairs2 = raw[[11]],
+  gate1   = raw[[12]], gate2 = raw[[13]],
+  obst1   = raw[[14]], obst2 = raw[[15]],
+  Q10 = raw[[16]], Q11 = raw[[17]], Q12 = raw[[18]], Q13 = raw[[19]], Q14 = raw[[20]],
+  Q15 = raw[[21]], Q16 = raw[[22]], Q17 = raw[[23]], Q18 = raw[[24]],
+  accept = raw[[25]]
 ) %>%
   mutate(across(yield1:accept, as.numeric))
 
@@ -217,6 +217,545 @@ cat("\n(d) Physical-spatial measured as favorable-condition level\n")
 print(round(coef_tab(lm(A ~ P + T + S, data = sc_d)), 3))
 cat("Total effect of level (without mediator):\n")
 print(round(coef_tab(lm(A ~ P + T, data = sc_d)), 3))
+
+# =============================================================================
+# 9(e). Extended SEM fit indices (RMSEA 90% CI and SRMR)
+# =============================================================================
+cat("\n==== 9(e). Extended latent-variable SEM fit indices ====\n")
+print(round(lavaan::fitMeasures(
+  fit_sem,
+  c("chisq", "df", "pvalue", "cfi", "tli", "rmsea",
+    "rmsea.ci.lower", "rmsea.ci.upper", "srmr")
+), 3))
+
+# =============================================================================
+# 9(f). Reviewer Comment 1: Clearance alignment and Q12 allocation
+# =============================================================================
+
+# Alternative composite scores
+dat <- dat %>%
+  mutate(
+    SP_alt = rowMeans(across(c(Q10, Q11, Q13, Q14))),      # Q12 excluded from SP
+    TE_alt = rowMeans(across(c(Q12, Q15, Q16, Q17, Q18)))  # Q12 included in TE
+  )
+
+# Four alternative specifications
+specs_c1 <- list(
+  M1_Main      = data.frame(P = z(dat$PS_aligned),   T = z(dat$TE),     S = z(dat$SP),     A = z(dat$accept)),
+  M2_Clearance = data.frame(P = z(dat$PS_unaligned), T = z(dat$TE),     S = z(dat$SP),     A = z(dat$accept)),
+  M3_Q12       = data.frame(P = z(dat$PS_aligned),   T = z(dat$TE_alt), S = z(dat$SP_alt), A = z(dat$accept)),
+  M4_Both      = data.frame(P = z(dat$PS_unaligned), T = z(dat$TE_alt), S = z(dat$SP_alt), A = z(dat$accept))
+)
+
+extract_coef_c1 <- function(model, term, label) {
+  s  <- summary(model)$coefficients
+  ci <- confint(model, parm = term, level = 0.95)
+  data.frame(
+    Path  = label,
+    beta  = unname(s[term, 1]),
+    se    = unname(s[term, 2]),
+    lower = unname(ci[1, 1]),
+    upper = unname(ci[1, 2]),
+    p     = unname(s[term, 4]),
+    row.names = NULL
+  )
+}
+
+# Common bootstrap resampling indices across all four specifications
+set.seed(2026)
+boot_idx_c1 <- replicate(n_boot, sample(seq_len(nrow(dat)), size = nrow(dat), replace = TRUE))
+
+run_spec_c1 <- function(d) {
+  m_S_c1     <- lm(S ~ P + T, data = d)
+  m_total_c1 <- lm(A ~ P + T, data = d)
+  m_full_c1  <- lm(A ~ P + T + S, data = d)
+
+  d$TxS <- d$T * d$S
+  d$PxS <- d$P * d$S
+  m_modT_c1 <- lm(A ~ P + T + S + TxS, data = d)
+  m_modP_c1 <- lm(A ~ P + T + S + PxS, data = d)
+
+  regression <- bind_rows(
+    extract_coef_c1(m_S_c1,     "P",   "a1: Physical -> SP"),
+    extract_coef_c1(m_S_c1,     "T",   "a2: Technical -> SP"),
+    extract_coef_c1(m_total_c1, "P",   "c1: Physical total"),
+    extract_coef_c1(m_total_c1, "T",   "c2: Technical total"),
+    extract_coef_c1(m_full_c1,  "P",   "c1_prime: Physical direct"),
+    extract_coef_c1(m_full_c1,  "T",   "c2_prime: Technical direct"),
+    extract_coef_c1(m_full_c1,  "S",   "b: SP -> Acceptance"),
+    extract_coef_c1(m_modP_c1,  "PxS", "Physical x SP"),
+    extract_coef_c1(m_modT_c1,  "TxS", "Technical x SP")
+  )
+
+  boot_indirect <- sapply(seq_len(ncol(boot_idx_c1)), function(i) {
+    db <- d[boot_idx_c1[, i], ]
+    a  <- coef(lm(S ~ P + T, data = db))
+    b  <- coef(lm(A ~ P + T + S, data = db))
+    c(a1b = unname(a["P"] * b["S"]), a2b = unname(a["T"] * b["S"]))
+  })
+  stopifnot(all(is.finite(boot_indirect)))
+
+  indirect <- data.frame(
+    Path  = c("a1b: Physical indirect", "a2b: Technical indirect"),
+    beta  = c(unname(coef(m_S_c1)["P"] * coef(m_full_c1)["S"]),
+              unname(coef(m_S_c1)["T"] * coef(m_full_c1)["S"])),
+    se    = apply(boot_indirect, 1, sd),
+    lower = apply(boot_indirect, 1, quantile, probs = 0.025),
+    upper = apply(boot_indirect, 1, quantile, probs = 0.975),
+    p     = NA_real_,
+    row.names = NULL
+  )
+
+  model_fit <- data.frame(
+    Model    = c("SP model", "Total model", "Full model", "Physical moderation", "Technical moderation"),
+    R2       = c(summary(m_S_c1)$r.squared, summary(m_total_c1)$r.squared, summary(m_full_c1)$r.squared,
+                 summary(m_modP_c1)$r.squared, summary(m_modT_c1)$r.squared),
+    Delta_R2 = c(NA_real_, NA_real_, NA_real_,
+                 summary(m_modP_c1)$r.squared - summary(m_full_c1)$r.squared,
+                 summary(m_modT_c1)$r.squared - summary(m_full_c1)$r.squared)
+  )
+
+  list(coefficients = bind_rows(regression, indirect), model_fit = model_fit)
+}
+
+results_c1 <- lapply(specs_c1, run_spec_c1)
+
+robustness_c1 <- bind_rows(lapply(results_c1, function(x) x$coefficients), .id = "Specification")
+cat("\n==== 9(f). Reviewer Comment 1: Full robustness results ====\n")
+print(robustness_c1 %>% as_tibble() %>% mutate(across(where(is.numeric), ~ round(.x, 3))),
+      n = Inf, width = Inf)
+
+comparison_c1   <- data.frame(Path = results_c1[[1]]$coefficients$Path)
+p_comparison_c1 <- data.frame(Path = results_c1[[1]]$coefficients$Path)
+for (nm in names(results_c1)) {
+  r <- results_c1[[nm]]$coefficients
+  stopifnot(identical(comparison_c1$Path, r$Path))
+  comparison_c1[[nm]]   <- sprintf("%.3f [%.3f, %.3f]", r$beta, r$lower, r$upper)
+  p_comparison_c1[[nm]] <- round(r$p, 3)
+}
+cat("\nSide-by-side comparison: Estimate [95% CI]\n")
+print(comparison_c1, row.names = FALSE, right = FALSE)
+cat("\nSide-by-side comparison: p-values\n")
+print(p_comparison_c1, row.names = FALSE)
+
+fit_comparison_c1 <- bind_rows(lapply(results_c1, function(x) x$model_fit), .id = "Specification")
+cat("\nModel fit comparison: R2 and Delta R2\n")
+print(fit_comparison_c1 %>% as_tibble() %>% mutate(across(where(is.numeric), ~ round(.x, 3))),
+      n = Inf, width = Inf)
+
+# Reliability of alternative composites
+sp_alt_items <- dat[, c("Q10", "Q11", "Q13", "Q14")]
+te_alt_items <- dat[, c("Q12", "Q15", "Q16", "Q17", "Q18")]
+
+omega_total_c1 <- function(items) {
+  f <- psych::fa(items, nfactors = 1, fm = "pa", rotate = "none")
+  lambda <- as.numeric(f$loadings[, 1])
+  theta  <- f$uniquenesses
+  stopifnot(all(is.finite(lambda)), all(is.finite(theta)), all(theta >= 0))
+  sum(lambda)^2 / (sum(lambda)^2 + sum(theta))
+}
+
+reliability_c1 <- data.frame(
+  Composite = c("SP without Q12", "TE with Q12"),
+  Alpha     = c(psych::alpha(sp_alt_items, check.keys = FALSE)$total$raw_alpha,
+                psych::alpha(te_alt_items, check.keys = FALSE)$total$raw_alpha),
+  Omega     = c(omega_total_c1(sp_alt_items), omega_total_c1(te_alt_items))
+) %>% mutate(across(c(Alpha, Omega), ~ round(.x, 3)))
+
+cat("\nReliability of alternative composites\n")
+print(reliability_c1, row.names = FALSE)
+
+# Theoretical and observed score ranges (composites and scenario differences)
+score_ranges_c1 <- data.frame(
+  Composite       = c("PS aligned", "PS unaligned", "SP with Q12", "SP without Q12", "TE without Q12", "TE with Q12"),
+  Theoretical_min = c(-6, -6, 1, 1, 1, 1),
+  Theoretical_max = c( 6,  6, 7, 7, 7, 7),
+  Observed_min    = c(min(dat$PS_aligned), min(dat$PS_unaligned), min(dat$SP),
+                      min(dat$SP_alt), min(dat$TE), min(dat$TE_alt)),
+  Observed_max    = c(max(dat$PS_aligned), max(dat$PS_unaligned), max(dat$SP),
+                      max(dat$SP_alt), max(dat$TE), max(dat$TE_alt))
+)
+cat("\nTheoretical and observed composite score ranges\n")
+print(score_ranges_c1 %>% mutate(across(where(is.numeric), ~ round(.x, 3))), row.names = FALSE)
+
+scen_range_vars <- c("d_yield", "da_clear", "d_stairs", "d_gate", "d_obst", "PS_aligned", "PS_unaligned")
+score_ranges_scen <- data.frame(
+  Scenario        = c("Yielding", "Clearance", "Stairs/level change", "Security gate",
+                      "Sudden obstacle", "Aligned composite", "Unaligned composite"),
+  Contrast        = c("C2 - C1", "C1 - C2", "C2 - C1", "C2 - C1", "C2 - C1",
+                      "Mean of aligned differences", "Mean of raw differences"),
+  Theoretical_min = -6,
+  Theoretical_max =  6,
+  Observed_min    = sapply(dat[, scen_range_vars], min, na.rm = TRUE),
+  Observed_max    = sapply(dat[, scen_range_vars], max, na.rm = TRUE)
+)
+cat("\nObserved ranges of scenario-specific differences\n")
+print(score_ranges_scen, row.names = FALSE)
+
+# =============================================================================
+# 9(g). Appendix B (Table B2 & Spec. 6): Favorable ratings level (exploratory)
+# =============================================================================
+
+sc_level <- data.frame(P = z(dat$PS_level), T = z(dat$TE), S = z(dat$SP), A = z(dat$accept))
+sc_level$TxS <- sc_level$T * sc_level$S
+sc_level$PxS <- sc_level$P * sc_level$S
+
+m_level_S    <- lm(S ~ P + T, data = sc_level)
+m_level_full <- lm(A ~ P + T + S, data = sc_level)
+m_level_modT <- lm(A ~ P + T + S + TxS, data = sc_level)
+m_level_modP <- lm(A ~ P + T + S + PxS, data = sc_level)
+
+extract_coef_level <- function(model, term) {
+  ci <- confint(model, level = 0.95)
+  s  <- summary(model)$coefficients
+  data.frame(beta = s[term, 1], SE = s[term, 2],
+             CI_lower = ci[term, 1], CI_upper = ci[term, 2], p = s[term, 4])
+}
+
+tab_B2_level <- rbind(
+  "b (S -> A)"   = extract_coef_level(m_level_full, "S"),
+  "c'1 (P -> A)" = extract_coef_level(m_level_full, "P"),
+  "c'2 (T -> A)" = extract_coef_level(m_level_full, "T"),
+  "T x S"        = extract_coef_level(m_level_modT, "TxS"),
+  "P x S"        = extract_coef_level(m_level_modP, "PxS")
+)
+cat("\n==== 9(g). Table B2: Favorable ratings (exploratory) ====\n")
+print(round(tab_B2_level, 3))
+cat("Observed range of PS_level:", paste(round(range(dat$PS_level), 3), collapse = " to "), "\n")
+
+# Specification 6: Percentile bootstrap indirect effects (favorable-condition level)
+set.seed(2026)
+boot_ind_level <- replicate(n_boot, {
+  d <- sc_level[sample(nrow(sc_level), replace = TRUE), ]
+  a <- coef(lm(S ~ P + T, data = d))
+  b <- coef(lm(A ~ P + T + S, data = d))
+  c(a1b = unname(a["P"] * b["S"]), a2b = unname(a["T"] * b["S"]))
+})
+
+ind_level <- rbind(
+  a1b_physical  = c(est = unname(coef(m_level_S)["P"] * coef(m_level_full)["S"]),
+                    quantile(boot_ind_level["a1b", ], c(.025, .975))),
+  a2b_technical = c(est = unname(coef(m_level_S)["T"] * coef(m_level_full)["S"]),
+                    quantile(boot_ind_level["a2b", ], c(.025, .975)))
+)
+cat("\nSpecification 6. Bootstrap indirect effects (B =", n_boot, ")\n")
+print(round(ind_level, 3))
+
+# =============================================================================
+# 9(h). Comment 3: EFA details, parallel analysis, Q15 sensitivity & Table 4
+# =============================================================================
+
+cat("\n==== 9(h). Comment 3: Factor structure & parallel analysis ====\n")
+cat("\nOne-factor Vaccounted (SP):\n"); print(round(fa(sp_items, nfactors = 1, fm = "pa", rotate = "none")$Vaccounted, 3))
+cat("\nOne-factor Vaccounted (TE):\n"); print(round(fa(te_items, nfactors = 1, fm = "pa", rotate = "none")$Vaccounted, 3))
+
+efa_9 <- psych::fa(dat[, paste0("Q", 10:18)], nfactors = 2, fm = "pa", rotate = "oblimin")
+cat("\nTwo-factor EFA pattern matrix:\n");     print(efa_9$loadings, digits = 3, cutoff = 0)
+cat("\nTwo-factor EFA structure matrix:\n");   print(round(efa_9$Structure, 3))
+cat("\nTwo-factor EFA factor correlation:\n"); print(round(efa_9$Phi, 3))
+cat("\nTwo-factor EFA Vaccounted:\n");         print(round(efa_9$Vaccounted, 3))
+
+set.seed(2026)
+pa_result <- psych::fa.parallel(
+  dat[, paste0("Q", 10:18)],
+  fa = "fa", fm = "pa", n.iter = 500, quant = 0.95, plot = TRUE
+)
+cat("Parallel analysis suggested number of factors:", pa_result$nfact, "\n")
+
+# Sensitivity checks for Q15 (Service provision)
+set.seed(2026)
+specs_q15 <- list(
+  "1. Main analysis"       = list(SP = paste0("Q", 10:14), TE = paste0("Q", 15:18)),
+  "7. Q15 allocated to SP" = list(SP = paste0("Q", 10:15), TE = paste0("Q", 16:18)),
+  "8. Q15 excluded"        = list(SP = paste0("Q", 10:14), TE = paste0("Q", 16:18))
+)
+
+boot_indices_q15 <- replicate(n_boot, sample.int(nrow(dat), replace = TRUE))
+
+extract_coef_q15 <- function(model, term) {
+  ct <- summary(model)$coefficients
+  ci <- confint(model, level = 0.95)
+  c(beta = unname(ct[term, 1]), lower = unname(ci[term, 1]),
+    upper = unname(ci[term, 2]), p = unname(ct[term, 4]))
+}
+
+run_q15_spec <- function(spec) {
+  sc_q15 <- data.frame(
+    P = z(dat$PS_aligned),
+    T = z(rowMeans(dat[, spec$TE])),
+    S = z(rowMeans(dat[, spec$SP])),
+    A = z(dat$accept)
+  )
+  m_S_q    <- lm(S ~ P + T, data = sc_q15)
+  m_full_q <- lm(A ~ P + T + S, data = sc_q15)
+
+  sc_q15$TxS <- sc_q15$T * sc_q15$S
+  sc_q15$PxS <- sc_q15$P * sc_q15$S
+  m_modT_q <- lm(A ~ P + T + S + TxS, data = sc_q15)
+  m_modP_q <- lm(A ~ P + T + S + PxS, data = sc_q15)
+
+  coefficients <- rbind(
+    "b (S -> A)"   = extract_coef_q15(m_full_q, "S"),
+    "c'1 (P -> A)" = extract_coef_q15(m_full_q, "P"),
+    "c'2 (T -> A)" = extract_coef_q15(m_full_q, "T"),
+    "T x S"        = extract_coef_q15(m_modT_q, "TxS"),
+    "P x S"        = extract_coef_q15(m_modP_q, "PxS")
+  )
+
+  boot_ind_q <- apply(boot_indices_q15, 2, function(idx) {
+    d <- sc_q15[idx, ]
+    a <- coef(lm(S ~ P + T, data = d))
+    b <- coef(lm(A ~ P + T + S, data = d))
+    c(a1b = unname(a["P"] * b["S"]), a2b = unname(a["T"] * b["S"]))
+  })
+
+  indirect <- rbind(
+    "Physical-spatial (a1b)" = c(estimate = unname(coef(m_S_q)["P"] * coef(m_full_q)["S"]),
+                                 quantile(boot_ind_q["a1b", ], c(0.025, 0.975))),
+    "Technical (a2b)"        = c(estimate = unname(coef(m_S_q)["T"] * coef(m_full_q)["S"]),
+                                 quantile(boot_ind_q["a2b", ], c(0.025, 0.975)))
+  )
+  colnames(indirect) <- c("estimate", "lower", "upper")
+
+  fit <- c(
+    R2_base    = summary(m_full_q)$r.squared,
+    R2_modT    = summary(m_modT_q)$r.squared,
+    R2_modP    = summary(m_modP_q)$r.squared,
+    delta_R2_T = summary(m_modT_q)$r.squared - summary(m_full_q)$r.squared,
+    delta_R2_P = summary(m_modP_q)$r.squared - summary(m_full_q)$r.squared
+  )
+  list(coefficients = coefficients, indirect = indirect, fit = fit)
+}
+
+results_q15 <- lapply(specs_q15, run_q15_spec)
+for (nm in names(results_q15)) {
+  cat("\n----", nm, "----\n")
+  cat("Path and interaction coefficients:\n"); print(round(results_q15[[nm]]$coefficients, 3))
+  cat("Indirect effects (bootstrap 95% CI):\n"); print(round(results_q15[[nm]]$indirect, 3))
+  cat("Model fit:\n"); print(round(results_q15[[nm]]$fit, 3))
+}
+
+format_cell_q15 <- function(x) sprintf("%.2f [%.2f, %.2f]; p = %.3f", x[1], x[2], x[3], x[4])
+table_B2_q15 <- do.call(rbind, lapply(results_q15, function(x) apply(x$coefficients, 1, format_cell_q15)))
+cat("\n==== Table B2: Q15 sensitivity checks ====\n")
+print(table_B2_q15, quote = FALSE)
+
+table_indirect_q15 <- do.call(rbind, lapply(results_q15, function(x) {
+  apply(x$indirect, 1, function(v) sprintf("%.2f [%.2f, %.2f]", v[1], v[2], v[3]))
+}))
+cat("\n==== Indirect effects: Q15 sensitivity checks ====\n")
+print(table_indirect_q15, quote = FALSE)
+
+# Revised Table 4: Item-level correlations with 95% CI, raw p, and Holm-adjusted p
+cor_vars <- list(
+  "SP composite" = dat$SP,
+  "Q10" = dat$Q10, "Q11" = dat$Q11, "Q12" = dat$Q12, "Q13" = dat$Q13, "Q14" = dat$Q14,
+  "TE composite" = dat$TE,
+  "Q15" = dat$Q15, "Q16" = dat$Q16, "Q17" = dat$Q17, "Q18" = dat$Q18,
+  "PS (aligned)" = dat$PS_aligned
+)
+
+cor_results <- do.call(rbind, lapply(names(cor_vars), function(nm) {
+  x  <- cor_vars[[nm]]
+  ct <- cor.test(x, dat$accept, method = "pearson", conf.level = 0.95)
+  data.frame(item = nm, M = mean(x), SD = sd(x), r = unname(ct$estimate),
+             lower = ct$conf.int[1], upper = ct$conf.int[2], p_raw = ct$p.value)
+}))
+
+item_idx <- cor_results$item %in% paste0("Q", 10:18)
+cor_results$p_holm <- NA_real_
+cor_results$p_holm[item_idx] <- p.adjust(cor_results$p_raw[item_idx], method = "holm")
+
+table4_revised <- data.frame(
+  Item              = cor_results$item,
+  "M (SD)"          = sprintf("%.2f (%.2f)", cor_results$M, cor_results$SD),
+  "r"               = sprintf("%.2f", cor_results$r),
+  "95% CI"          = sprintf("[%.2f, %.2f]", cor_results$lower, cor_results$upper),
+  "Raw p"           = ifelse(cor_results$p_raw < 0.001, "<0.001", sprintf("%.3f", cor_results$p_raw)),
+  "Holm-adjusted p" = ifelse(is.na(cor_results$p_holm), "—", sprintf("%.3f", cor_results$p_holm)),
+  check.names = FALSE
+)
+cat("\n==== Revised Table 4 (with 95% CI and Holm-adjusted p) ====\n")
+print(table4_revised, row.names = FALSE)
+cat("\nSignificant items after Holm adjustment:\n")
+print(subset(cor_results, item_idx & p_holm < 0.05), row.names = FALSE)
+
+# Dependent correlation test: Q12 vs Q10 with acceptance (Q19 = accept)
+cat("\nDependent correlation test (Q12 vs Q10 with acceptance):\n")
+print(r.test(n = nrow(dat),
+             r12 = cor(dat$Q12, dat$accept),
+             r13 = cor(dat$Q10, dat$accept),
+             r23 = cor(dat$Q12, dat$Q10)))
+
+# =============================================================================
+# 9(i). Comment 4 & R2-Comment 2: Full moderation tables & simple slopes (95% CI)
+# =============================================================================
+
+full_coef <- function(model) {
+  s  <- summary(model)$coefficients
+  ci <- confint(model, level = 0.95)
+  data.frame(beta = s[, 1], SE = s[, 2], CI_lower = ci[, 1], CI_upper = ci[, 2], p = s[, 4])
+}
+
+cat("\n==== 9(i). Full moderation model results ====\n")
+cat("\nBase model:\n");                        print(round(full_coef(m_full), 3))
+cat("\nPhysical-spatial moderation model:\n"); print(round(full_coef(m_modP), 3))
+cat("\nTechnical moderation model:\n");        print(round(full_coef(m_modT), 3))
+
+mod_model_fit <- function(model, base_model = m_full) {
+  s <- summary(model)
+  f <- s$fstatistic
+  data.frame(
+    N = nobs(model), R2 = s$r.squared, Adjusted_R2 = s$adj.r.squared,
+    Delta_R2 = s$r.squared - summary(base_model)$r.squared,
+    F = unname(f[1]), df1 = unname(f[2]), df2 = unname(f[3]),
+    p = pf(f[1], f[2], f[3], lower.tail = FALSE), RSE = s$sigma
+  )
+}
+
+tab_D1_fit <- rbind(
+  Base                 = mod_model_fit(m_full),
+  Physical_moderation  = mod_model_fit(m_modP),
+  Technical_moderation = mod_model_fit(m_modT)
+)
+cat("\nModel fit statistics (Table D1):\n")
+print(round(tab_D1_fit, 3))
+
+# Simple slopes with 95% confidence intervals
+simple_slopes_ci <- function(m, x, int) {
+  b  <- coef(m)
+  V  <- vcov(m)
+  df <- df.residual(m)
+  critical <- qt(0.975, df = df)
+  do.call(rbind, lapply(c(-1, 0, 1), function(w) {
+    est  <- b[x] + b[int] * w
+    se   <- sqrt(V[x, x] + w^2 * V[int, int] + 2 * w * V[x, int])
+    tval <- est / se
+    p    <- 2 * pt(-abs(tval), df = df)
+    data.frame(
+      Moderator = c("-1 SD", "Mean", "+1 SD")[w + 2],
+      Slope     = unname(est),
+      SE        = unname(se),
+      CI_lower  = unname(est - critical * se),
+      CI_upper  = unname(est + critical * se),
+      t         = unname(tval),
+      p         = unname(p)
+    )
+  }))
+}
+
+slopes_all <- rbind(
+  data.frame(Predictor = "Physical-spatial", simple_slopes_ci(m_modP, "P", "PxS")),
+  data.frame(Predictor = "Technical",        simple_slopes_ci(m_modT, "T", "TxS"))
+)
+cat("\nSimple slopes with 95% CIs:\n")
+slopes_all %>% mutate(across(where(is.numeric), ~ round(.x, 3))) %>% print(row.names = FALSE)
+
+# Supported predictor ranges around each moderator level (+/- 0.5 SD)
+supported_range <- function(data, predictor, bandwidth = 0.5) {
+  do.call(rbind, lapply(c(-1, 0, 1), function(w) {
+    sub <- data[abs(data$S - w) <= bandwidth, ]
+    data.frame(
+      Predictor       = predictor,
+      Moderator       = c("-1 SD", "Mean", "+1 SD")[w + 2],
+      Moderator_value = w,
+      N               = nrow(sub),
+      Min             = if (nrow(sub) > 0) min(sub[[predictor]]) else NA_real_,
+      Max             = if (nrow(sub) > 0) max(sub[[predictor]]) else NA_real_
+    )
+  }))
+}
+range_all <- rbind(supported_range(sc, "P"), supported_range(sc, "T"))
+cat("\nSupported predictor ranges (within +/- 0.5 SD of moderator):\n")
+print(range_all, row.names = FALSE)
+
+# =============================================================================
+# 9(j). Figure 5: Moderation analysis plot (revised)
+# =============================================================================
+
+library(ggplot2)
+library(patchwork)
+
+make_pred_fig5 <- function(model, predictor, supported_only = TRUE) {
+  out <- do.call(rbind, lapply(c(-1, 0, 1), function(s) {
+    if (supported_only) {
+      observed <- sc[[predictor]][abs(sc$S - s) <= 0.5]
+      x <- seq(min(observed), max(observed), length.out = 200)
+    } else {
+      x <- seq(-2, 2, length.out = 200)
+    }
+    nd <- data.frame(
+      P = if (predictor == "P") x else 0,
+      T = if (predictor == "T") x else 0,
+      S = s
+    )
+    nd$PxS <- nd$P * nd$S
+    nd$TxS <- nd$T * nd$S
+    ci <- predict(model, newdata = nd, interval = "confidence", level = 0.95)
+    data.frame(x = x, SP = s, fit = ci[, "fit"], lower = ci[, "lwr"], upper = ci[, "upr"])
+  }))
+  out$SP <- factor(out$SP, levels = c(-1, 0, 1),
+                   labels = c("Socio-psych. low (−1 SD)", "Mean", "High (+1 SD)"))
+  out
+}
+
+pred_P <- make_pred_fig5(m_modP, "P", supported_only = TRUE)
+pred_T <- make_pred_fig5(m_modT, "T", supported_only = TRUE)
+
+cols_fig5 <- c(
+  "Socio-psych. low (−1 SD)" = "#C0392B",
+  "Mean"                     = "#555555",
+  "High (+1 SD)"             = "#2166C1"
+)
+
+theme_fig5 <- theme_bw(base_size = 12) +
+  theme(
+    plot.title        = element_text(hjust = 0.5, size = 12, face = "plain"),
+    axis.title        = element_text(size = 12),
+    axis.text         = element_text(size = 11, color = "black"),
+    panel.grid.major  = element_line(color = "grey90", linewidth = 0.4),
+    panel.grid.minor  = element_blank(),
+    panel.border      = element_rect(color = "black", linewidth = 0.7),
+    legend.title      = element_blank(),
+    legend.text       = element_text(size = 9),
+    legend.background = element_rect(fill = "transparent", color = NA)
+  )
+
+make_plot_fig5 <- function(data, title, xlabel, legend_position) {
+  ggplot(data, aes(x = x, y = fit, color = SP)) +
+    geom_ribbon(aes(ymin = lower, ymax = upper, fill = SP),
+                alpha = 0.15, color = NA, show.legend = FALSE) +
+    geom_line(linewidth = 1.1) +
+    scale_color_manual(values = cols_fig5) +
+    scale_fill_manual(values = cols_fig5) +
+    scale_x_continuous(breaks = -2:2) +
+    coord_cartesian(xlim = c(-2.1, 2.1)) +
+    labs(title = title, x = xlabel, y = "Predicted standardized overall satisfaction") +
+    theme_fig5 +
+    theme(legend.position = legend_position)
+}
+
+p1 <- make_plot_fig5(
+  data = pred_P,
+  title = sprintf("(a) Physical-spatial × socio-psychological\ninteraction β = %.3f, p = %.3f",
+                  coef(m_modP)["PxS"], summary(m_modP)$coefficients["PxS", 4]),
+  xlabel = "Physical-spatial factor (z)",
+  legend_position = c(0.68, 0.15)
+)
+
+p2 <- make_plot_fig5(
+  data = pred_T,
+  title = sprintf("(b) Technical × socio-psychological\ninteraction β = %+.3f, p = %.3f",
+                  coef(m_modT)["TxS"], summary(m_modT)$coefficients["TxS", 4]),
+  xlabel = "Technical factor (z)",
+  legend_position = c(0.30, 0.85)
+)
+
+fig5 <- p1 + p2 + plot_layout(ncol = 2)
+print(fig5)
+
+ggsave("Figure5_revised2.png", plot = fig5, width = 10, height = 4.5, units = "in", dpi = 600, bg = "white")
+ggsave("Figure5_revised.pdf",  plot = fig5, width = 10, height = 4.5, units = "in", bg = "white")
 
 # ---- 10. Session information ------------------------------------------------
 cat("\n"); print(sessionInfo())
